@@ -593,8 +593,11 @@ def import_kaggle_ocr_results(
     job.model_revision = payload.model_revision
     job.raw_result_path = str(raw_result_path)
 
+    from app.db.models import Mark
+
     succeeded = 0
     failed = 0
+    invalidated_marks: list[str] = []
     for item in payload.results:
         line = db.get(Line, item.line_id)
         if line is None:
@@ -605,6 +608,19 @@ def import_kaggle_ocr_results(
             raise OcrBatchImportError(
                 f"Identifier mismatch for line '{item.line_id}'."
             )
+
+        text_changed = (line.text or "") != (item.text or "")
+        if text_changed and item.status == "success" and line.question_id:
+            marks = (
+                db.query(Mark)
+                .filter(Mark.sheet_id == page.sheet_id, Mark.question_id == line.question_id)
+                .all()
+            )
+            for mark in marks:
+                if mark.status in ("ai_proposed", "teacher_edited", "teacher_approved"):
+                    mark.status = "stale_regrade_required"
+                    mark.validation_status = "needs_regrade"
+                    invalidated_marks.append(mark.id)
 
         line.text = item.text
         line.confidence = item.confidence
@@ -639,10 +655,13 @@ def import_kaggle_ocr_results(
         job.error_message = "No lines completed successfully."
 
     db.commit()
-    return {
+    summary: dict[str, int | str | list[str]] = {
         "job_id": job.id,
         "status": job.status,
         "succeeded": succeeded,
         "failed": failed,
         "missing_line_ids": missing,
     }
+    if invalidated_marks:
+        summary["invalidated_mark_count"] = len(set(invalidated_marks))
+    return summary
