@@ -59,7 +59,7 @@ def _extract_marker_candidate(text: str) -> tuple[str | None, str]:
         arabic = _ARABIC_MARKER_RE.match(stripped)
         if arabic:
             raw_tok = arabic.group(1)
-            fixed = _fix_q_digits(raw_tok[0]) + raw_tok[1:] if len(raw_tok) >= 1 else raw_tok
+            fixed = _fix_q_digits(raw_tok)
             if re.match(r"^\d", fixed):
                 return _normalize_qnum(fixed), "arabic"
         parent_m = _PARENT_Q_HEADER_RE.match(stripped)
