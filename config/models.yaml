@@ -1,0 +1,113 @@
+# EvalAI model registry
+# Keep provider/model selection centralized here; never put secrets in this file.
+# Revisions marked "pin-at-first-kaggle-run" must be replaced with the exact commit SHA recorded in run_metadata.json.
+
+schema_version: "1.0"
+
+models:
+  english_handwriting_ocr:
+    capability: handwriting_ocr
+    language: en
+    provider: kaggle_batch_huggingface
+    model_id: microsoft/trocr-base-handwritten
+    revision: pin-at-first-kaggle-run
+    endpoint_env_var: null
+    execution: manual_kaggle_batch
+    input_schema_version: "1.0"
+    output_schema_version: "1.0"
+    timeout_seconds: null
+    max_retries: 0
+    rate_limit_rpm: null
+    review_thresholds:
+      min_ocr_confidence: 0.6
+      note: "TrOCR generation path does not emit calibrated confidence; store null and use quality heuristics separately."
+    licence: MIT
+    model_card_url: https://huggingface.co/microsoft/trocr-base-handwritten
+    enabled: true
+
+  hindi_handwriting_ocr:
+    capability: handwriting_ocr
+    language: hi
+    provider: benchmark_pending
+    model_id: indic-ocr-candidate-tbd
+    revision: unpinned
+    endpoint_env_var: null
+    execution: manual_kaggle_batch_or_fallback
+    input_schema_version: "1.0"
+    output_schema_version: "1.0"
+    timeout_seconds: null
+    max_retries: 0
+    rate_limit_rpm: null
+    review_thresholds:
+      min_ocr_confidence: 0.6
+    licence: "verify-before-adoption (e.g. Indic Open Model License / Apache-2.0)"
+    model_card_url: https://huggingface.co/bodhan-ai/indic-ocr
+    enabled: false
+
+  grading_reasoning:
+    capability: rubric_grading
+    language:
+      - en
+      - hi
+    provider: groqcloud_openai_compatible
+    model_id: openai/gpt-oss-120b
+    revision: hosted-provider-managed
+    endpoint_env_var: GROQ_API_KEY
+    base_url_env_var: GROQ_BASE_URL
+    default_base_url: https://api.groq.com/openai/v1
+    execution: hosted_api
+    input_schema_version: "1.0"
+    output_schema_version: "1.0"
+    timeout_seconds: 60
+    max_retries: 3
+    rate_limit_rpm: 30
+    structured_output:
+      mode: json_schema
+      strict: true
+    review_thresholds:
+      min_confidence_hint: 0.7
+      note: "Model self-reported confidence is uncalibrated; route low OCR, mapping uncertainty, or invalid evidence independently."
+    licence: Apache-2.0
+    model_card_url: https://huggingface.co/openai/gpt-oss-120b
+    enabled: true
+
+  text_embeddings:
+    capability: textbook_rag_embeddings
+    language:
+      - en
+      - hi
+    provider: huggingface_local_or_kaggle
+    model_id: BAAI/bge-m3
+    revision: pin-at-index-build
+    endpoint_env_var: null
+    execution: local_cpu_or_kaggle
+    input_schema_version: "1.0"
+    output_schema_version: "1.0"
+    timeout_seconds: 60
+    max_retries: 1
+    rate_limit_rpm: null
+    review_thresholds:
+      min_similarity_score: 0.35
+    licence: MIT
+    model_card_url: https://huggingface.co/BAAI/bge-m3
+    enabled: false
+
+  sympy_math_verifier:
+    capability: deterministic_math_verification
+    language:
+      - en
+    provider: local_sympy
+    model_id: sympy
+    revision: local-python-package
+    endpoint_env_var: null
+    execution: local_cpu
+    input_schema_version: "1.0"
+    output_schema_version: "1.0"
+    timeout_seconds: 5
+    max_retries: 0
+    rate_limit_rpm: null
+    review_thresholds:
+      note: "Advisory deterministic verifier adapted from Parikshak; never overrides rubric marks or teacher approval."
+    licence: BSD-3-Clause
+    model_card_url: https://www.sympy.org/
+    enabled: true

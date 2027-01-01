@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/main.tsx","./src/vite-env.d.ts","./src/components/evaluationsummarypanel.tsx","./src/components/liveanswersheetscanner.tsx","./src/components/markingproofpanel.tsx","./src/components/opencvproofpanel.tsx","./src/components/questionpaperpanel.tsx","./src/services/api.ts"],"version":"5.9.3"}

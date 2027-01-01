@@ -1,0 +1,1 @@
+{"schema_version": "1.0", "job_id": "job_9d5ff86284b9", "status": "completed_with_errors", "model_id": "microsoft/trocr-base-handwritten", "model_revision": "abc123", "results": [{"sheet_id": "sheet_8465b028a653", "page_id": "page_2cc61bf965c4", "line_id": "line_230049f75316", "line_order": 1, "text": "Q1) Ohm law text", "confidence": null, "status": "success", "error": null}]}

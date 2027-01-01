@@ -1,0 +1,31 @@
+{
+  "input": "data\\sample\\cbse_english_p2.png",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "processed_image": "data\\opencv_test_output\\baseline_p2\\page_001_processed.png",
+      "skew_angle_deg": -0.0,
+      "blur_variance": 752.52,
+      "contrast_stddev": 57.24,
+      "ink_ratio": 0.06977,
+      "quality_score": 1.0,
+      "is_poor_quality": false,
+      "quality_flags": [],
+      "lines_detected": 1,
+      "line_crops": [
+        {
+          "order": 1,
+          "bbox": [
+            8,
+            0,
+            3146,
+            2480
+          ],
+          "ink_ratio": 0.078,
+          "crop_path": "data\\opencv_test_output\\baseline_p2\\page_001_lines\\p01_line_001.png"
+        }
+      ]
+    }
+  ]
+}

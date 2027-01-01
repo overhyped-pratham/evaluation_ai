@@ -1,0 +1,33 @@
+# EvalAI deterministic validation & review routing thresholds
+schema_version: "1.0"
+
+page_processing:
+  pdf_render_dpi: 300
+  max_skew_error_degrees: 1.0
+  min_blur_variance: 80.0
+  min_contrast_stddev: 20.0
+  blank_page_ink_ratio_threshold: 0.005
+
+ocr_line_detection:
+  min_line_width_px: 40
+  min_line_height_px: 12
+  min_ink_ratio: 0.01
+  low_confidence_threshold: 0.6
+
+grading:
+  low_confidence_review_threshold: 0.7
+  allow_partial_credit: true
+  require_exact_evidence_substring: true
+  normalize_evidence_whitespace: true
+  normalize_evidence_case: true
+  auto_approve_enabled: false  # Hard policy: teacher must approve every sheet.
+
+upload:
+  max_file_size_mb: 25
+  allowed_extensions:
+    - .pdf
+    - .png
+    - .jpg
+    - .jpeg
+    - .webp
+  allowed_ocr_import_max_mb: 20

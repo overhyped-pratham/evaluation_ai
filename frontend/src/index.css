@@ -1,0 +1,70 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer utilities {
+  @keyframes scan-pulse {
+    0%, 100% {
+      opacity: 0.78;
+      box-shadow: 0 0 10px 1px rgba(14, 116, 144, 0.35);
+    }
+    50% {
+      opacity: 0.96;
+      box-shadow: 0 0 14px 2px rgba(14, 116, 144, 0.55);
+    }
+  }
+
+  @keyframes region-illuminate {
+    0% {
+      opacity: 0;
+      transform: scale(0.996);
+    }
+    100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes eval-border-pulse {
+    0%, 100% {
+      box-shadow: 0 0 0 1px rgba(5, 150, 105, 0.45);
+    }
+    50% {
+      box-shadow: 0 0 0 2px rgba(5, 150, 105, 0.75);
+    }
+  }
+
+  @keyframes badge-pop {
+    0% {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-scan-beam {
+    animation: scan-pulse 2.2s ease-in-out infinite;
+  }
+
+  .animate-region-in {
+    animation: region-illuminate 0.28s ease-out forwards;
+  }
+
+  .animate-eval-pulse {
+    animation: eval-border-pulse 2s ease-in-out infinite;
+  }
+
+  .animate-badge-pop {
+    animation: badge-pop 0.22s ease-out forwards;
+  }
+}
+
+html,
+body {
+  background-color: #f8f7f4;
+  color: #1c1917;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}

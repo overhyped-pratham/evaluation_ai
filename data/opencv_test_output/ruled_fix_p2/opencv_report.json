@@ -1,0 +1,174 @@
+{
+  "input": "data\\sample\\cbse_english_p2.png",
+  "page_count": 1,
+  "pages": [
+    {
+      "page_number": 1,
+      "processed_image": "data\\opencv_test_output\\ruled_fix_p2\\page_001_processed.png",
+      "skew_angle_deg": -0.0,
+      "blur_variance": 752.52,
+      "contrast_stddev": 57.24,
+      "ink_ratio": 0.06977,
+      "quality_score": 1.0,
+      "is_poor_quality": false,
+      "quality_flags": [],
+      "lines_detected": 14,
+      "line_crops": [
+        {
+          "order": 1,
+          "bbox": [
+            73,
+            159,
+            3128,
+            347
+          ],
+          "ink_ratio": 0.0212,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_001.png"
+        },
+        {
+          "order": 2,
+          "bbox": [
+            5,
+            384,
+            3151,
+            561
+          ],
+          "ink_ratio": 0.0226,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_002.png"
+        },
+        {
+          "order": 3,
+          "bbox": [
+            5,
+            550,
+            3151,
+            809
+          ],
+          "ink_ratio": 0.0432,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_003.png"
+        },
+        {
+          "order": 4,
+          "bbox": [
+            256,
+            797,
+            3151,
+            916
+          ],
+          "ink_ratio": 0.0706,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_004.png"
+        },
+        {
+          "order": 5,
+          "bbox": [
+            610,
+            900,
+            3151,
+            1010
+          ],
+          "ink_ratio": 0.0477,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_005.png"
+        },
+        {
+          "order": 6,
+          "bbox": [
+            215,
+            1100,
+            3151,
+            1215
+          ],
+          "ink_ratio": 0.0795,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_006.png"
+        },
+        {
+          "order": 7,
+          "bbox": [
+            275,
+            1199,
+            2739,
+            1301
+          ],
+          "ink_ratio": 0.0844,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_007.png"
+        },
+        {
+          "order": 8,
+          "bbox": [
+            491,
+            1285,
+            3151,
+            1406
+          ],
+          "ink_ratio": 0.0804,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_008.png"
+        },
+        {
+          "order": 9,
+          "bbox": [
+            349,
+            1388,
+            3151,
+            1577
+          ],
+          "ink_ratio": 0.0471,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_009.png"
+        },
+        {
+          "order": 10,
+          "bbox": [
+            2033,
+            1571,
+            2157,
+            1608
+          ],
+          "ink_ratio": 0.1245,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_010.png"
+        },
+        {
+          "order": 11,
+          "bbox": [
+            220,
+            1813,
+            2641,
+            1928
+          ],
+          "ink_ratio": 0.08,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_011.png"
+        },
+        {
+          "order": 12,
+          "bbox": [
+            481,
+            1912,
+            3054,
+            2033
+          ],
+          "ink_ratio": 0.0785,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_012.png"
+        },
+        {
+          "order": 13,
+          "bbox": [
+            481,
+            2017,
+            2865,
+            2126
+          ],
+          "ink_ratio": 0.0873,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_013.png"
+        },
+        {
+          "order": 14,
+          "bbox": [
+            488,
+            2109,
+            2861,
+            2228
+          ],
+          "ink_ratio": 0.0927,
+          "crop_path": "data\\opencv_test_output\\ruled_fix_p2\\page_001_lines\\p01_line_014.png"
+        }
+      ]
+    }
+  ]
+}
