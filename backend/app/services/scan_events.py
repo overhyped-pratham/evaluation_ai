@@ -40,6 +40,20 @@ def format_sse(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+def _put_nowait_drop_oldest(queue: asyncio.Queue[dict[str, Any]], payload: dict[str, Any]) -> None:
+    try:
+        queue.put_nowait(payload)
+    except asyncio.QueueFull:
+        try:
+            queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            queue.put_nowait(payload)
+        except asyncio.QueueFull:
+            pass
+
+
 def publish_sheet_event(sheet_id: str, event: str, data: dict[str, Any]) -> None:
     """Publish a live processing event to all active SSE listeners for a sheet."""
     payload = {"event": event, "data": data}
@@ -47,7 +61,7 @@ def publish_sheet_event(sheet_id: str, event: str, data: dict[str, Any]) -> None
         targets = list(_subscribers.get(sheet_id, []))
     for loop, queue in targets:
         try:
-            loop.call_soon_threadsafe(queue.put_nowait, payload)
+            loop.call_soon_threadsafe(_put_nowait_drop_oldest, queue, payload)
         except RuntimeError:
             pass
 
@@ -207,18 +221,24 @@ def _compute_pipeline_status(
         ocr_msg = f"{ocr_completed_count}/{total_lines} lines recognized; {ocr_pending_count} remaining."
     elif latest_job and latest_job.status == "failed":
         ocr_state = "Failed"
-        err = (latest_job.error_message or "Kaggle OCR job failed.")[:140]
+        is_local_job = (latest_job.status or "").startswith("local_")
+        err = (latest_job.error_message or ("Local TrOCR job failed." if is_local_job else "Kaggle OCR job failed."))[:140]
         ocr_msg = f"Job {latest_job.id} failed: {err}"
     elif latest_job and latest_job.status in active_job_states:
         ocr_state = "Processing"
-        ocr_msg = f"Job {latest_job.id} ({latest_job.status})."
+        is_local_job = (latest_job.status or "").startswith("local_")
+        runner_label = "Local TrOCR" if is_local_job else "Kaggle TrOCR"
+        ocr_msg = f"{runner_label} job {latest_job.id} ({latest_job.status})."
     elif ocr_failed_count > 0 and ocr_completed_count == 0:
         ocr_state = "Failed"
         ocr_msg = f"{ocr_failed_count}/{total_lines} lines failed OCR."
     else:
         ocr_state = "Pending"
         job_ref = f" ({latest_job.id}: {latest_job.status})" if latest_job else ""
-        if get_settings().kaggle_auto_trigger:
+        cfg = get_settings()
+        if cfg.local_trocr_enabled:
+            ocr_msg = f"Local TrOCR GPU runner is enabled — ready to transcribe{job_ref}."
+        elif cfg.kaggle_auto_trigger:
             ocr_msg = f"Kaggle auto-trigger is enabled — queued for TrOCR GPU run{job_ref}."
         else:
             ocr_msg = f"Waiting for manual Kaggle TrOCR batch run & ocr_results.json import{job_ref}."
@@ -238,7 +258,10 @@ def _compute_pipeline_status(
         ai_msg = "Confirm the question paper first."
     elif ocr_state not in ("Completed", "Completed with Errors"):
         ai_state = "Waiting"
-        ai_msg = "Import completed Kaggle OCR results before running AI evaluation."
+        if latest_job and (latest_job.status or "").startswith("local_"):
+            ai_msg = "Wait for local TrOCR to finish transcribing lines before running AI evaluation."
+        else:
+            ai_msg = "Import completed Kaggle OCR results before running AI evaluation."
     elif not groq_configured:
         ai_state = "Failed"
         ai_msg = "GROQ_API_KEY is not configured."
@@ -487,7 +510,16 @@ def build_sheet_scan_snapshot(db: Session, sheet_id: str) -> dict[str, Any]:
         )
 
     # Determine honest workflow mode from real DB state
-    active_job_states = {"queued", "uploading", "running", "scheduled_kaggle_run", "polling"}
+    active_job_states = {
+        "queued",
+        "uploading",
+        "running",
+        "scheduled_kaggle_run",
+        "local_loading_model",
+        "local_running",
+        "polling",
+        "processing_result",
+    }
     if marks_by_q:
         workflow_mode = "evaluated"
     elif ocr_completed_count > 0:
@@ -582,7 +614,13 @@ def build_sheet_evaluation_summary(db: Session, sheet_id: str) -> dict[str, Any]
             .order_by(QuestionPaper.created_at.desc())
             .first()
         )
-    questions = sorted(list(paper.questions), key=lambda q: q.number) if paper else []
+    from app.services.export_service import _natural_question_sort_key
+
+    questions = (
+        sorted(list(paper.questions), key=lambda q: _natural_question_sort_key(q.number))
+        if paper
+        else []
+    )
 
     pages = db.query(Page).filter(Page.sheet_id == sheet_id).all()
     page_ids = [p.id for p in pages]
