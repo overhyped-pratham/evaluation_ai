@@ -13,9 +13,10 @@ import httpx
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings, load_thresholds_config
-from app.db.models import AuditEntry, Criterion, Line, Mark, ModelRun, Question, QuestionPaper, Rubric
+from app.db.models import AnswerSheet, AuditEntry, Criterion, Line, Mark, ModelRun, Page, Question, QuestionPaper, Rubric
 from app.schemas.contracts import DynamicGradingOutput
 from app.services.question_paper_service import ensure_paper_confirmed
+from app.services.review_service import ReviewLockError
 
 
 PROMPT_VERSION = "1.0"
@@ -382,6 +383,14 @@ def grade_question_for_sheet(
     subject: str = "",
 ) -> ValidatedGradingResult:
     """Run dynamic grading for one (sheet, question) pair and persist unapproved proposals."""
+    sheet = db.get(AnswerSheet, sheet_id)
+    if sheet is None:
+        raise ValueError(f"Answer sheet '{sheet_id}' not found.")
+    if sheet.is_locked:
+        raise ReviewLockError(
+            "Approved sheet is locked. Unlock it with a logged reason before re-grading."
+        )
+
     question = db.get(Question, question_id)
     if question is None:
         raise ValueError(f"Question '{question_id}' not found.")
@@ -393,6 +402,7 @@ def grade_question_for_sheet(
     active_rubric = (
         db.query(Rubric)
         .filter(Rubric.question_id == question.id, Rubric.is_active.is_(True))
+        .order_by(Rubric.version.desc())
         .first()
     )
     criteria = (
@@ -403,19 +413,32 @@ def grade_question_for_sheet(
     if active_rubric is None or not criteria:
         raise ValueError(f"Question '{question.number}' has no active rubric.")
 
-    lines = (
-        db.query(Line)
-        .filter(Line.question_id == question.id)
-        .all()
-    )
-    # Scope to the requested sheet
-    sheet_lines = [ln for ln in lines if ln.page_id and db.get(Line, ln.id) is not None]
-    from app.db.models import Page
-
     sheet_page_ids = {p.id for p in db.query(Page).filter(Page.sheet_id == sheet_id).all()}
-    sheet_lines = [ln for ln in sheet_lines if ln.page_id in sheet_page_ids]
+    sheet_lines = (
+        db.query(Line)
+        .filter(Line.question_id == question.id, Line.page_id.in_(sheet_page_ids))
+        .all()
+        if sheet_page_ids
+        else []
+    )
     if not sheet_lines:
         raise ValueError(f"No mapped answer lines found for sheet '{sheet_id}', question '{question.number}'.")
+    sheet_lines.sort(key=lambda ln: ln.line_order)
+
+    # Never silently overwrite an approved/teacher-edited mark on a re-grade.
+    # Marks explicitly invalidated by an OCR text edit (stale_regrade_required) may be re-graded.
+    existing_marks = (
+        db.query(Mark)
+        .filter(Mark.sheet_id == sheet_id, Mark.question_id == question.id)
+        .all()
+    )
+    if any(
+        m.status != "ai_proposed" and m.status != "stale_regrade_required"
+        for m in existing_marks
+    ):
+        raise ReviewLockError(
+            "Question already has teacher-reviewed or approved marks. Unlock/re-open the question before re-grading."
+        )
 
     adapter = provider or GroqGradingAdapter()
     system_prompt, user_payload = build_grading_prompts(
