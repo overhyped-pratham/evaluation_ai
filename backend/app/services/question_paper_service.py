@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
-from app.db.models import AuditEntry, Question, QuestionPaper
+from app.db.models import AuditEntry, Line, Mark, Question, QuestionPaper
 
 
 class QuestionPaperConfirmationError(PermissionError):
@@ -24,6 +25,28 @@ def add_or_update_questions(
     if paper is None:
         raise ValueError(f"QuestionPaper '{paper_id}' not found.")
 
+    normalized_items: list[dict] = []
+    seen_numbers: set[str] = set()
+    for item in questions_data:
+        number = str(item["number"]).strip()
+        if not number:
+            raise ValueError("Question number cannot be empty.")
+        if number in seen_numbers:
+            raise ValueError(f"Duplicate question number '{number}' in request.")
+        seen_numbers.add(number)
+        max_marks = float(item["max_marks"])
+        if max_marks <= 0 or not math.isfinite(max_marks):
+            raise ValueError(f"Question {number} max_marks must be positive and finite.")
+        normalized_items.append(
+            {
+                "number": number,
+                "text": str(item.get("text", "")).strip(),
+                "max_marks": max_marks,
+                "sub_parts": item.get("sub_parts", []),
+                "has_diagram": bool(item.get("has_diagram", False)),
+            }
+        )
+
     # Any edit after confirmation invalidates confirmation until re-confirmed.
     was_confirmed = paper.is_confirmed
     if was_confirmed:
@@ -34,13 +57,9 @@ def add_or_update_questions(
     existing_by_number = {q.number: q for q in paper.questions}
     keep_numbers: set[str] = set()
     updated: list[Question] = []
-    for item in questions_data:
-        number = str(item["number"]).strip()
-        if not number:
-            raise ValueError("Question number cannot be empty.")
-        max_marks = float(item["max_marks"])
-        if max_marks <= 0:
-            raise ValueError(f"Question {number} max_marks must be positive.")
+    for item in normalized_items:
+        number = item["number"]
+        max_marks = item["max_marks"]
         keep_numbers.add(number)
 
         if number in existing_by_number:
@@ -62,9 +81,16 @@ def add_or_update_questions(
         updated.append(q)
 
     if replace_missing:
-        for num, q in list(existing_by_number.items()):
-            if num not in keep_numbers:
-                db.delete(q)
+        removed_numbers = [num for num in existing_by_number if num not in keep_numbers]
+        if removed_numbers:
+            removed_q_ids = [existing_by_number[num].id for num in removed_numbers]
+            db.query(Mark).filter(Mark.question_id.in_(removed_q_ids)).delete(synchronize_session=False)
+            db.query(Line).filter(Line.question_id.in_(removed_q_ids)).update(
+                {Line.question_id: None, Line.mapping_status: "unresolved", Line.needs_review: True},
+                synchronize_session=False,
+            )
+            for num in removed_numbers:
+                db.delete(existing_by_number[num])
 
     db.add(
         AuditEntry(
