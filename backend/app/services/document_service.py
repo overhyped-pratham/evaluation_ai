@@ -44,9 +44,18 @@ def validate_upload(filename: str, size_bytes: int) -> str:
 def save_uploaded_file(subdir: str, filename: str, content: bytes) -> Path:
     safe_name = validate_upload(filename, len(content))
     settings = get_settings()
-    target_dir = (settings.storage_dir / subdir).resolve()
+    storage_root = settings.storage_dir.resolve()
+    target_dir = (storage_root / subdir).resolve()
     # Prevent path traversal outside storage_dir
-    if not str(target_dir).startswith(str(settings.storage_dir.resolve())):
+    try:
+        in_storage = target_dir.is_relative_to(storage_root)
+    except AttributeError:
+        try:
+            target_dir.relative_to(storage_root)
+            in_storage = True
+        except ValueError:
+            in_storage = False
+    if not in_storage:
         raise DocumentValidationError("Invalid storage subdirectory.")
     target_dir.mkdir(parents=True, exist_ok=True)
     target_path = target_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
