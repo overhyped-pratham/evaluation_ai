@@ -87,7 +87,7 @@ def _select_active_question_paper(db: Session, exam_id: str) -> tuple[QuestionPa
     papers = (
         db.query(QuestionPaper)
         .filter(QuestionPaper.exam_id == exam_id)
-        .order_by(QuestionPaper.id.asc())
+        .order_by(QuestionPaper.created_at.asc())
         .all()
     )
     if not papers:
@@ -97,10 +97,16 @@ def _select_active_question_paper(db: Session, exam_id: str) -> tuple[QuestionPa
     if confirmed:
         confirmed_sorted = sorted(
             confirmed,
-            key=lambda p: (p.confirmed_at.isoformat() if p.confirmed_at else "", p.id),
+            key=lambda p: (
+                p.confirmed_at.isoformat() if p.confirmed_at else "",
+                p.created_at.isoformat() if p.created_at else "",
+            ),
         )
         return confirmed_sorted[-1], len(papers)
-    return papers[-1], len(papers)
+    return max(
+        papers,
+        key=lambda p: p.created_at.isoformat() if p.created_at else "",
+    ), len(papers)
 
 
 def _format_question_col(q: Question) -> str:
