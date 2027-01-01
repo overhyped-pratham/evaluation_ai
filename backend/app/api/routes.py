@@ -19,13 +19,18 @@ from app.services.document_service import (
     save_uploaded_file,
     split_document_to_pages,
 )
-from app.services.export_service import export_exam_csv, export_exam_excel
+from app.services.export_service import (
+    _natural_question_sort_key,
+    export_exam_csv,
+    export_exam_excel,
+)
 from app.services.grading_service import (
     GradingProviderError,
     GradingValidationError,
     grade_question_for_sheet,
 )
 from app.services.kaggle_runner import KaggleConfig, KaggleRunnerError, run_kaggle_ocr_job_end_to_end
+from app.services.local_trocr_runner import run_local_trocr_for_job
 from app.services.ocr_service import (
     OcrBatchImportError,
     count_ruled_line_pixels,
@@ -130,6 +135,37 @@ def _schedule_kaggle_run(
     background_tasks.add_task(_run)
 
 
+def _schedule_local_trocr_run(
+    background_tasks: BackgroundTasks,
+    db: Session,
+    job_id: str,
+) -> None:
+    """Run local CUDA/CPU TrOCR asynchronously against the same DB engine as the request."""
+    bg_session_factory = sessionmaker(
+        bind=db.get_bind(),
+        autoflush=False,
+        autocommit=False,
+        expire_on_commit=False,
+    )
+
+    def _run() -> None:
+        with bg_session_factory() as bg_db:
+            try:
+                run_local_trocr_for_job(bg_db, job_id=job_id)
+            except Exception as exc:
+                try:
+                    bg_db.rollback()
+                except Exception:
+                    pass
+                bg_job = bg_db.get(OcrJob, job_id)
+                if bg_job is not None:
+                    bg_job.status = "failed"
+                    bg_job.error_message = str(exc)[:500]
+                    bg_db.commit()
+
+    background_tasks.add_task(_run)
+
+
 def _verify_operator_token(x_operator_token: str | None = Header(default=None)) -> None:
     expected = get_settings().operator_api_token
     if expected and expected != "replace_with_operator_token":
@@ -203,7 +239,13 @@ class UnlockSheetRequest(BaseModel):
 
 @router.post("/exams", tags=["exams"])
 def create_exam(payload: ExamCreate, db: Session = Depends(get_db)) -> dict[str, Any]:
-    exam = Exam(name=payload.name.strip(), subject=payload.subject.strip(), language=payload.language)
+    name = payload.name.strip()
+    subject = payload.subject.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Exam name cannot be empty.")
+    if not subject:
+        raise HTTPException(status_code=400, detail="Exam subject cannot be empty.")
+    exam = Exam(name=name, subject=subject, language=payload.language)
     db.add(exam)
     db.commit()
     db.refresh(exam)
@@ -224,7 +266,7 @@ def _serialize_question_paper(db: Session, paper: QuestionPaper, page_count: int
         .filter(Question.paper_id == paper.id)
         .all()
     )
-    questions = sorted(questions, key=lambda q: q.number)
+    questions = sorted(questions, key=lambda q: _natural_question_sort_key(q.number))
     total_marks = round(sum(float(q.max_marks) for q in questions), 4)
     meta = load_paper_extraction_metadata(paper.source_file) or {}
     return {
@@ -524,7 +566,26 @@ async def upload_answer_sheet(
 
     auto_job_info: dict[str, Any] | None = None
     settings = get_settings()
-    if settings.kaggle_auto_trigger and total_lines > 0:
+    if settings.local_trocr_enabled and total_lines > 0:
+        page_ids = [p["page_id"] for p in page_summaries]
+        pending_lines = (
+            db.query(Line)
+            .filter(Line.page_id.in_(page_ids), Line.ocr_status == "pending_kaggle_batch")
+            .all()
+        )
+        job = export_kaggle_ocr_batch(db, exam_id=exam_id, lines=pending_lines)
+        job.status = "local_loading_model"
+        sheet.status = "awaiting_kaggle_run"
+        db.commit()
+
+        _schedule_local_trocr_run(background_tasks, db, job.id)
+        auto_job_info = {
+            "job_id": job.id,
+            "status": "local_loading_model",
+            "mode": "local_trocr",
+            "model_id": settings.local_trocr_model_id,
+        }
+    elif settings.kaggle_auto_trigger and total_lines > 0:
         try:
             cfg = KaggleConfig.from_env()
             notebook_path = PROJECT_ROOT / "kaggle" / "trocr_batch_inference.ipynb"
@@ -557,9 +618,11 @@ async def upload_answer_sheet(
         "pages": page_summaries,
         "kaggle_ocr_job": auto_job_info,
         "ocr_note": (
-            "Kaggle TrOCR batch run was scheduled automatically in the background."
+            "Local TrOCR inference was scheduled automatically in the background."
+            if auto_job_info and auto_job_info.get("mode") == "local_trocr"
+            else "Kaggle TrOCR batch run was scheduled automatically in the background."
             if auto_job_info and auto_job_info.get("status") == "scheduled_kaggle_run"
-            else "English OCR uses a Kaggle TrOCR batch. Export the job ZIP or configure KAGGLE_AUTO_TRIGGER."
+            else "English OCR uses a Kaggle TrOCR batch. Export the job ZIP or configure KAGGLE_AUTO_TRIGGER / LOCAL_TROCR_ENABLED."
         ),
     }
 
@@ -1047,7 +1110,17 @@ def start_sheet_evaluation(
 
     exam = db.get(Exam, sheet.exam_id)
     subject = exam.subject if exam else ""
-    question_ids = [q.id for q in paper.questions]
+    mapped_question_ids = {ln.question_id for ln in lines if ln.question_id and ln.question_id in {q.id for q in paper.questions}}
+    question_ids = [q.id for q in paper.questions if q.id in mapped_question_ids]
+    if not question_ids:
+        return {
+            "sheet_id": sheet_id,
+            "started": False,
+            "stage": "no_mapped_questions",
+            "workflow_mode": snap["workflow_mode"],
+            "mapping": mapping,
+            "message": "No OCR lines were mapped to confirmed questions; nothing to grade yet.",
+        }
     bg_session_factory = sessionmaker(
         bind=db.get_bind(),
         autoflush=False,
@@ -1076,11 +1149,19 @@ def start_sheet_evaluation(
                                     {"page_id": pg["page_id"], "page_number": pg["page_number"], **ev},
                                 )
                 except Exception as exc:
+                    try:
+                        bg_db.rollback()
+                    except Exception:
+                        pass
                     publish_sheet_event(
                         sheet_id,
                         "evaluation_error",
                         {"sheet_id": sheet_id, "question_id": qid, "error": str(exc)[:300]},
                     )
+            try:
+                bg_db.rollback()
+            except Exception:
+                pass
             try:
                 ann_v = create_annotated_version(
                     bg_db,
@@ -1214,6 +1295,28 @@ def trigger_kaggle_batch_run(
     }
 
 
+@router.post("/ocr-jobs/{job_id}/run-local", tags=["ocr-batch"], dependencies=[Depends(_verify_operator_token)])
+def trigger_local_trocr_run(
+    job_id: str,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Asynchronously run local GPU/CPU TrOCR on an existing OCR job and import results."""
+    job = db.get(OcrJob, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="OCR job not found.")
+    job.status = "local_loading_model"
+    job.error_message = None
+    db.commit()
+    _schedule_local_trocr_run(background_tasks, db, job_id)
+    return {
+        "job_id": job_id,
+        "status": "local_loading_model",
+        "mode": "local_trocr",
+        "model_id": get_settings().local_trocr_model_id,
+    }
+
+
 # ---------- Question Mapping & Grading ----------
 
 @router.post("/sheets/{sheet_id}/map-questions", tags=["grading"])
@@ -1253,7 +1356,7 @@ def grade_question(sheet_id: str, question_id: str, db: Session = Depends(get_db
 
     try:
         validated = grade_question_for_sheet(db, sheet_id=sheet_id, question_id=question_id, subject=subject)
-    except QuestionPaperConfirmationError as exc:
+    except (QuestionPaperConfirmationError, ReviewLockError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except GradingProviderError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -1323,6 +1426,8 @@ def patch_line_text(line_id: str, payload: EditLineTextRequest, db: Session = De
 def post_approve_sheet(sheet_id: str, payload: ApproveSheetRequest, db: Session = Depends(get_db)) -> dict[str, Any]:
     try:
         sheet = approve_sheet(db, sheet_id=sheet_id, user=payload.user, comment=payload.comment)
+    except ReviewLockError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
