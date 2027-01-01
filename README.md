@@ -53,6 +53,263 @@ flowchart LR
     API -->|images / crops / PDFs| UI
 ```
 
+## System Design
+
+### Design Goals and Constraints
+
+- **Teacher-in-the-loop by construction.** The backend separates AI *proposals* from teacher *approval*. `auto_approve_enabled` is hard-disabled; a sheet is locked only by `POST /sheets/{sheet_id}/approve`, and every lock/unlock is audited.
+- **Evidence-grounded, rubric-bounded grading.** The grading model receives only the question text, active rubric criteria, and mapped student OCR lines. Output is validated deterministically before any mark is persisted: criterion IDs must match, marks must lie within `[0, criterion.max_marks]`, the question total cannot exceed `question.max_marks`, and `ocr_text` evidence quotes must be exact substrings of the referenced OCR lines (whitespace/case normalization per `config/thresholds.yaml`).
+- **Fail closed on prerequisites.** Grading requires: (1) a teacher-confirmed question paper, (2) completed OCR lines, (3) mapped answer lines for the question, and (4) `GROQ_API_KEY` configured. Approval requires no stale marks and at least one mark.
+- **Resumable, inspectable OCR.** OCR is an explicit job (`OcrJob`) with a versioned ZIP package and `ocr_results.json` contract, so it can be run manually on Kaggle, automatically via Kaggle CLI, or locally with TrOCR without changing downstream grading logic.
+- **Local-first prototype.** SQLite (WAL) and local file storage keep the system runnable on a single machine while keeping persistence behind SQLAlchemy and storage access behind service helpers.
+
+### Layered Architecture
+
+```mermaid
+flowchart TB
+    subgraph Client["Presentation Layer"]
+        UI["React 18 + TypeScript + Vite<br/>Teacher Dashboard"]
+        SSE["EventSource client<br/>Live scan events"]
+    end
+
+    subgraph API["API Layer (FastAPI)"]
+        Routes["REST /api/v1 routes<br/>validation + orchestration"]
+        Guard["Operator token guard"]
+        Health["/health"]
+    end
+
+    subgraph Services["Service Layer"]
+        DocSvc["Document + Preprocessing"]
+        PaperSvc["Question Paper + Rubric"]
+        OcrSvc["OCR Batch / Local TrOCR / Kaggle"]
+        MapSvc["Question Mapping"]
+        GradeSvc["Dynamic Grading"]
+        VerifySvc["Deterministic Verification"]
+        ReviewSvc["Review + Approval + Audit"]
+        AnnSvc["Annotations + Versioning"]
+        ExportSvc["CBSE OSM Export"]
+        ScanSvc["Scan Snapshot + SSE Events"]
+        AnomalySvc["Anomaly + Drift Detection"]
+    end
+
+    subgraph Data["Domain and Persistence"]
+        ORM["SQLAlchemy ORM Models"]
+        Sessions["Session-per-request +<br/>background session factory"]
+    end
+
+    subgraph Infra["Infrastructure and External Services"]
+        DB[("SQLite (WAL)")]
+        FS[("Local file storage")]
+        OpenCV["OpenCV + Pillow"]
+        TrOCR["Kaggle TrOCR / Local TrOCR"]
+        Groq["GroqCloud GPT-OSS 120B"]
+        SymPy["SymPy"]
+    end
+
+    UI --> Routes
+    SSE --> Routes
+    Routes --> Guard
+    Routes --> Services
+    DocSvc --> OpenCV
+    DocSvc --> FS
+    OcrSvc --> TrOCR
+    OcrSvc --> FS
+    GradeSvc --> Groq
+    GradeSvc --> VerifySvc
+    VerifySvc --> SymPy
+    Services --> ORM
+    ORM --> Sessions
+    Sessions --> DB
+    AnnSvc --> FS
+    ExportSvc --> ORM
+    ScanSvc --> ORM
+    ScanSvc --> UI
+```
+
+### Component Responsibilities
+
+| Layer | Component | Responsibility |
+| --- | --- | --- |
+| Presentation | React dashboard (`frontend/src/`) | Exam/question-paper management, sheet upload, live scan visualization, marking proof, review, annotations, export |
+| API | `backend/app/api/routes.py` | HTTP contracts, request validation, operator auth, workflow orchestration, background task scheduling, HTTP error mapping |
+| API | `backend/app/main.py` | App factory, CORS, router mounting, `/health` |
+| Service | `document_service.py` | Upload validation, safe filename handling, storage containment, PDF/image page splitting |
+| Service | `preprocessing_service.py` | Deskew, page quality diagnostics, processed page rendering, crop transforms |
+| Service | `question_paper_extraction.py` / `question_paper_service.py` | Question-paper extraction, hierarchy validation, manual edits, confirmation gate |
+| Service | `rubric_service.py` | Versioned rubrics and dynamic rubric creation with strict max-mark validation |
+| Service | `ocr_service.py` | Line detection, OCR job packaging, idempotent result import, stale-mark invalidation on OCR edits |
+| Service | `kaggle_runner.py` / `local_trocr_runner.py` | OCR execution adapters that both feed the same import contract |
+| Service | `question_mapping_service.py` | Question-number marker detection and line-to-question mapping |
+| Service | `grading_service.py` | Prompt assembly, hosted model calls, strict JSON/schema validation, mark persistence |
+| Service | `review_service.py` | Teacher mark edits, approval/lock, unlock with reason, audit entries |
+| Service | `annotation/*` | Placement, rendering, PDF generation, immutable annotation versions, audit history |
+| Service | `scan_events.py` | Snapshot building, pipeline status, SSE publish/subscribe |
+| Service | `export_service.py` | Active-paper selection, natural question ordering, Excel/CSV export |
+| Service | `anomaly_detector.py` | Unchecked-answer, deduction-invariant, and scoring-drift checks |
+| Service | `verification/*` | SymPy math, unit, relevance, concept-graph, and language checks |
+| Domain | `db/models.py`, `schemas/contracts.py` | SQLAlchemy entities, Pydantic boundary contracts |
+| Infra | `core/config.py`, `config/*.yaml` | Environment settings, model registry, policy thresholds |
+
+### Data Model
+
+```mermaid
+erDiagram
+    EXAM ||--o{ QUESTION_PAPER : has
+    EXAM ||--o{ ANSWER_SHEET : has
+    EXAM ||--o{ OCR_JOB : tracks
+    QUESTION_PAPER ||--o{ QUESTION : contains
+    QUESTION ||--o{ RUBRIC : versions
+    RUBRIC ||--o{ CRITERION : defines
+    ANSWER_SHEET ||--o{ PAGE : contains
+    ANSWER_SHEET ||--o{ MARK : receives
+    ANSWER_SHEET ||--o{ ANNOTATION_VERSION : snapshots
+    PAGE ||--o{ LINE : contains
+    QUESTION ||--o{ LINE : mapped_to
+    QUESTION ||--o{ MARK : scored_by
+    CRITERION ||--o{ MARK : evaluated_by
+
+    EXAM {
+        string id PK
+        string name
+        string subject
+        string language
+        string status
+    }
+    QUESTION_PAPER {
+        string id PK
+        string exam_id FK
+        string source_file
+        bool is_confirmed
+        string confirmed_by
+    }
+    QUESTION {
+        string id PK
+        string paper_id FK
+        string number
+        float max_marks
+        bool has_diagram
+    }
+    RUBRIC {
+        string id PK
+        string question_id FK
+        int version
+        bool is_active
+    }
+    CRITERION {
+        string id PK
+        string rubric_id FK
+        string name
+        float max_marks
+    }
+    ANSWER_SHEET {
+        string id PK
+        string exam_id FK
+        string anonymized_student_ref
+        string status
+        bool is_locked
+        string approved_by
+        datetime approved_at
+    }
+    PAGE {
+        string id PK
+        string sheet_id FK
+        int page_number
+        string image_path
+        string processed_image_path
+        float quality_score
+        float skew_angle_deg
+    }
+    LINE {
+        string id PK
+        string page_id FK
+        string question_id FK
+        int line_order
+        string text
+        string ocr_status
+        string mapping_status
+        bool needs_review
+    }
+    MARK {
+        string id PK
+        string sheet_id FK
+        string question_id FK
+        string criterion_id FK
+        float awarded
+        float configured_max
+        string status
+        bool is_teacher_edited
+    }
+    OCR_JOB {
+        string id PK
+        string exam_id FK
+        string status
+        string package_path
+        string model_id
+    }
+    ANNOTATION_VERSION {
+        string id PK
+        string sheet_id FK
+        int version
+        string trigger
+        float total_awarded
+        string pdf_path
+    }
+```
+
+Supporting tables not shown: `AuditEntry` (immutable action log), `ModelRun` (provider/model/latency/input hash), `EvaluationRun` (dataset metric snapshots).
+
+### Processing Pipeline
+
+| Stage | Trigger | Core logic | Persisted result | Gate to next stage |
+| --- | --- | --- | --- | --- |
+| 1. Question paper | `POST /exams/{id}/question-paper` | Save file, split pages, extract or accept manual questions | `QuestionPaper`, `Question` | Teacher confirms (`POST /question-papers/{id}/confirm`) |
+| 2. Sheet ingest | `POST /exams/{id}/sheets` | Validate upload, render pages at 300 DPI, deskew, quality diagnostics, line detection/crops | `AnswerSheet`, `Page`, `Line` | Lines exist; OCR scheduled/exported |
+| 3. OCR | Auto/manual/operator endpoint | Package ZIP -> run TrOCR (Kaggle or local) -> import `ocr_results.json` | `OcrJob`, updated `Line` OCR fields | Completed lines available |
+| 4. Mapping | `start-evaluation` / `map-questions` / post-OCR | Detect question markers (`Q1`, `2(a)`, `(i)`, OCR-confusion fixes), propagate context | `Line.question_id`, `mapping_status` | Mapped lines for confirmed questions |
+| 5. Grading | `start-evaluation` / `grade` | Active rubric lookup, prompt assembly, strict schema validation, evidence check | `Mark` (`ai_proposed`), `ModelRun`, audit | Teacher review |
+| 6. Review | `PATCH /marks/{id}`, `PATCH /lines/{id}`, approve/unlock | Edit within bounds, invalidate stale marks on OCR edits, lock/unlock with audit | Updated `Mark`, `AnswerSheet`, audit | Approval unlocks export |
+| 7. Annotations & export | `annotations/*`, `export/*` | Render immutable versioned annotated pages/PDF; OSM Excel/CSV from active paper | `AnnotationVersion`, files | Terminal |
+
+### State Machines and Invariants
+
+- **Question paper:** `awaiting_teacher_confirmation` -> `confirmed`; editing questions resets to `edited_requires_reconfirmation`.
+- **Sheet:** `awaiting_ocr_batch`/`awaiting_kaggle_run` -> evaluated -> `approved` (locked) -> `needs_reapproval` (unlocked with reason).
+- **OCR job:** `queued` -> `prepared_for_kaggle` -> `scheduled_kaggle_run`/`local_loading_model` -> `running`/`local_running` -> `polling`/`processing_result` -> `completed`/`partially_completed`/`failed`.
+- **Stale marks:** editing OCR text after grading sets existing marks to `stale_regrade_required`; approval is blocked until re-graded. Re-importing changed OCR text invalidates affected marks.
+- **No silent overwrite:** `grade_question_for_sheet` refuses to re-grade a question with teacher-edited or approved marks and refuses locked sheets.
+- **Rubric integrity:** criterion maxima must sum exactly to `question.max_marks`.
+
+### Concurrency, Storage, and Failure Handling
+
+- **Database sessions:** one SQLAlchemy session per request via `get_db()`. Background work opens its own session from a factory bound to the same engine and calls `rollback()` after per-question failures so subsequent work is not poisoned.
+- **SQLite:** WAL journal mode and 30s busy timeout support concurrent readers and background writers on a single node.
+- **SSE:** subscribers are registered per sheet with a bounded queue (500). `publish_sheet_event` is thread-safe (`loop.call_soon_threadsafe`) and drops the oldest queued event if a slow client fills the queue. The stream replays current DB state, then stays alive with keep-alives.
+- **Files:** original uploads and source pages are never modified in place. Generated artifacts are namespaced: `data/storage/papers/{exam_id}/`, `sheets/{exam_id}/`, `ocr_batches/{job_id}/`, and `annotations/{sheet_id}/vNNN/`. Annotation versions are append-only.
+- **Upload safety:** extension allow-list, size limits, sanitized filenames, UUID prefixes, and resolved-path containment under `STORAGE_DIR`.
+- **External failures:** Groq failures surface as `503` with retries; Kaggle/operator errors as `503`; validation failures as `422`; lock conflicts as `409`; annotation generation failures degrade gracefully on review/approve endpoints and return `400` when explicitly requested.
+
+### Deployment Topology
+
+```mermaid
+flowchart LR
+    subgraph Workstation["Single-node prototype"]
+        Browser["Browser<br/>http://localhost:5173"]
+        Vite["Vite dev server"]
+        Uvicorn["Uvicorn<br/>FastAPI :8000"]
+        SQLite[("data/evalai.db")]
+        Storage[("data/storage/")]
+    end
+
+    Browser --> Vite
+    Vite -->|/api/v1 proxy or VITE_API_BASE_URL| Uvicorn
+    Uvicorn --> SQLite
+    Uvicorn --> Storage
+    Uvicorn -->|HTTPS| GroqCloud["GroqCloud API"]
+    Uvicorn -.->|optional CLI| Kaggle["Kaggle kernel"]
+```
+
+**Production scaling path:** move from SQLite to PostgreSQL; move local files to object storage; replace FastAPI `BackgroundTasks` with a durable queue/worker pool; put OCR execution on GPU workers; add OIDC/SSO + role-based access control, TLS, rate limiting, secret manager, structured logs/metrics/traces, and database/file backups. The service boundaries above map directly to those workers.
+
 ## Runtime Components
 
 ### React Teacher Dashboard
