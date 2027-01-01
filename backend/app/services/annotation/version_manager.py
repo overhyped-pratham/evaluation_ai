@@ -356,31 +356,48 @@ def create_annotated_version(
         # Preserve an explicit immutable copy of the source page alongside the marked page
         orig_copy = pages_out_dir / f"original_page_{p.page_number:02d}.png"
         if not orig_copy.exists():
-            shutil.copy2(str(p.image_path), str(orig_copy))
+            try:
+                shutil.copy2(str(p.image_path), str(orig_copy))
+            except OSError as exc:
+                raise AnnotationGenerationError(
+                    f"Could not copy original page image {p.image_path}: {exc}"
+                ) from exc
 
         out_png = pages_out_dir / f"evaluated_page_{p.page_number:02d}.png"
-        render_annotated_page(
-            raw_image_path=Path(p.image_path),
-            output_path=out_png,
-            annotations=placed_by_page.get(p.id, []),
-            skew_angle_deg=float(p.skew_angle_deg or 0.0),
-            page_number=p.page_number,
-            total_pages=len(pages),
-            is_summary_page=(p.page_number == 1),
-            total_awarded=total_awarded,
-            total_max_marks=total_max_marks,
-            group_subtotals=group_subtotals,
-            approval_status=approval_status,
-            student_ref=sheet.anonymized_student_ref,
-            style_mode=style_mode,
-        )
+        try:
+            render_annotated_page(
+                raw_image_path=Path(p.image_path),
+                output_path=out_png,
+                annotations=placed_by_page.get(p.id, []),
+                skew_angle_deg=float(p.skew_angle_deg or 0.0),
+                page_number=p.page_number,
+                total_pages=len(pages),
+                is_summary_page=(p.page_number == 1),
+                total_awarded=total_awarded,
+                total_max_marks=total_max_marks,
+                group_subtotals=group_subtotals,
+                approval_status=approval_status,
+                student_ref=sheet.anonymized_student_ref,
+                style_mode=style_mode,
+            )
+        except AnnotationGenerationError:
+            raise
+        except Exception as exc:
+            raise AnnotationGenerationError(
+                f"Failed to render annotated page {p.page_number}: {exc}"
+            ) from exc
         page_image_map[p.id] = str(out_png)
         ordered_paths.append(out_png)
 
-    pdf_path, pdf_sha256 = generate_annotated_pdf(
-        ordered_paths,
-        version_dir / "final_annotated_answer_sheet.pdf",
-    )
+    try:
+        pdf_path, pdf_sha256 = generate_annotated_pdf(
+            ordered_paths,
+            version_dir / "final_annotated_answer_sheet.pdf",
+        )
+    except AnnotationGenerationError:
+        raise
+    except Exception as exc:
+        raise AnnotationGenerationError(f"Failed to generate annotated PDF: {exc}") from exc
 
     ann_version = AnnotationVersion(
         sheet_id=sheet_id,
