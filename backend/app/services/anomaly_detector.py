@@ -204,8 +204,25 @@ def scan_exam_anomalies(
     benchmark_std: float = 8.5,
 ) -> dict[str, Any]:
     """Aggregate QA anomalies and scoring drift across all sheets in an exam."""
-    sheets = db.query(AnswerSheet).filter(AnswerSheet.exam_id == exam_id).all()
-    paper = db.query(QuestionPaper).filter(QuestionPaper.exam_id == exam_id).first()
+    sheets = (
+        db.query(AnswerSheet)
+        .filter(AnswerSheet.exam_id == exam_id)
+        .order_by(AnswerSheet.created_at.asc())
+        .all()
+    )
+    paper = (
+        db.query(QuestionPaper)
+        .filter(QuestionPaper.exam_id == exam_id, QuestionPaper.is_confirmed.is_(True))
+        .order_by(QuestionPaper.created_at.desc())
+        .first()
+    )
+    if paper is None:
+        paper = (
+            db.query(QuestionPaper)
+            .filter(QuestionPaper.exam_id == exam_id)
+            .order_by(QuestionPaper.created_at.desc())
+            .first()
+        )
     exam_max = (
         sum(float(q.max_marks) for q in db.query(Question).filter(Question.paper_id == paper.id).all())
         if paper is not None
