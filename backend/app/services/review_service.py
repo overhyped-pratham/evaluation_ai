@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
@@ -32,6 +33,8 @@ def edit_mark(
             "Approved sheet is locked. Unlock it with a logged reason before editing marks."
         )
 
+    if math.isnan(new_awarded) or math.isinf(new_awarded):
+        raise ValueError(f"Edited mark {new_awarded} must be a finite number.")
     if new_awarded < 0 or new_awarded > mark.configured_max:
         raise ValueError(
             f"Edited mark {new_awarded} must be within [0, {mark.configured_max}]."
@@ -118,11 +121,16 @@ def approve_sheet(db: Session, sheet_id: str, user: str, comment: str | None = N
     sheet = db.get(AnswerSheet, sheet_id)
     if sheet is None:
         raise ValueError(f"AnswerSheet '{sheet_id}' not found.")
+    if sheet.is_locked:
+        raise ValueError("Answer sheet is already approved and locked.")
 
     marks = db.query(Mark).filter(Mark.sheet_id == sheet.id).all()
+    if not marks:
+        raise ValueError("Cannot approve a sheet that has no marks.")
     if any(m.status == "stale_regrade_required" for m in marks):
         raise ValueError("Cannot approve sheet while stale marks require re-grading.")
 
+    old_status = sheet.status
     sheet.is_locked = True
     sheet.status = "approved"
     sheet.approved_at = datetime.now(timezone.utc)
@@ -136,7 +144,7 @@ def approve_sheet(db: Session, sheet_id: str, user: str, comment: str | None = N
             entity_id=sheet.id,
             action="approved_and_locked",
             user=user,
-            old_value_json=json.dumps({"is_locked": False}),
+            old_value_json=json.dumps({"is_locked": False, "status": old_status}),
             new_value_json=json.dumps({"is_locked": True, "status": "approved"}),
             comment=comment,
         )
@@ -152,7 +160,10 @@ def unlock_sheet_for_reapproval(db: Session, sheet_id: str, user: str, reason: s
     sheet = db.get(AnswerSheet, sheet_id)
     if sheet is None:
         raise ValueError(f"AnswerSheet '{sheet_id}' not found.")
+    if not sheet.is_locked:
+        raise ValueError("Answer sheet is not approved/locked; nothing to unlock.")
 
+    old_status = sheet.status
     sheet.is_locked = False
     sheet.status = "needs_reapproval"
     db.add(
@@ -161,7 +172,7 @@ def unlock_sheet_for_reapproval(db: Session, sheet_id: str, user: str, reason: s
             entity_id=sheet.id,
             action="unlocked_for_edit",
             user=user,
-            old_value_json=json.dumps({"is_locked": True, "status": "approved"}),
+            old_value_json=json.dumps({"is_locked": True, "status": old_status}),
             new_value_json=json.dumps({"is_locked": False, "status": "needs_reapproval"}),
             comment=reason,
         )
