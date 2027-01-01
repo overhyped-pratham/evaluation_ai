@@ -32,6 +32,24 @@ _MODEL_ID_LOADED: str = ""
 _MODEL_REVISION: str = "unpinned"
 
 
+def _configure_local_cache_dirs() -> None:
+    """Keep Hugging Face / PyTorch caches on the project drive (E:\\) rather than C:\\."""
+    import os
+
+    from app.core.config import PROJECT_ROOT
+
+    cache_root = PROJECT_ROOT / ".cache"
+    for env_key, subdir in (
+        ("HF_HOME", "huggingface"),
+        ("TORCH_HOME", "torch"),
+        ("TRANSFORMERS_CACHE", "huggingface/transformers"),
+    ):
+        if not os.environ.get(env_key):
+            target = cache_root / subdir
+            target.mkdir(parents=True, exist_ok=True)
+            os.environ[env_key] = str(target)
+
+
 def _load_trocr(model_id: str) -> tuple[Any, Any, str, str]:
     """Lazy-load TrOCR once into GPU memory (fp16 on CUDA, fp32 on CPU)."""
     global _PROCESSOR, _MODEL, _DEVICE, _MODEL_ID_LOADED, _MODEL_REVISION
@@ -39,6 +57,7 @@ def _load_trocr(model_id: str) -> tuple[Any, Any, str, str]:
         if _MODEL is not None and _MODEL_ID_LOADED == model_id:
             return _PROCESSOR, _MODEL, _DEVICE, _MODEL_REVISION
 
+        _configure_local_cache_dirs()
         import torch
         from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
@@ -47,7 +66,10 @@ def _load_trocr(model_id: str) -> tuple[Any, Any, str, str]:
         logger.info("Loading local TrOCR model %s on %s (%s)...", model_id, device, dtype)
 
         processor = TrOCRProcessor.from_pretrained(model_id)
-        model = VisionEncoderDecoderModel.from_pretrained(model_id, torch_dtype=dtype).to(device)
+        try:
+            model = VisionEncoderDecoderModel.from_pretrained(model_id, dtype=dtype).to(device)
+        except TypeError:
+            model = VisionEncoderDecoderModel.from_pretrained(model_id, torch_dtype=dtype).to(device)
         model.eval()
         revision = getattr(model.config, "_commit_hash", None) or "unpinned"
 
@@ -151,8 +173,8 @@ def run_local_trocr_for_job(
     batch_lines: list[Line] = []
     batch_imgs: list[Image.Image] = []
     for ln in lines:
-        crop = Path(ln.crop_path or "")
-        if not crop.exists():
+        crop = Path(ln.crop_path) if ln.crop_path else None
+        if crop is None or not crop.is_file():
             errors += 1
             page = pages.get(ln.page_id)
             results.append(
@@ -165,12 +187,32 @@ def run_local_trocr_for_job(
                     "confidence": None,
                     "quality_diagnostic": None,
                     "status": "error",
-                    "error": f"Missing crop image: {crop.name}",
+                    "error": f"Missing crop image: {crop.name if crop is not None else ln.id}",
+                }
+            )
+            continue
+        try:
+            with Image.open(crop) as im:
+                rgb = im.convert("RGB")
+        except Exception as exc:
+            errors += 1
+            page = pages.get(ln.page_id)
+            results.append(
+                {
+                    "sheet_id": page.sheet_id if page else "",
+                    "page_id": ln.page_id,
+                    "line_id": ln.id,
+                    "line_order": ln.line_order,
+                    "text": "",
+                    "confidence": None,
+                    "quality_diagnostic": None,
+                    "status": "error",
+                    "error": f"Unreadable crop image: {str(exc)[:200]}",
                 }
             )
             continue
         batch_lines.append(ln)
-        batch_imgs.append(Image.open(crop).convert("RGB"))
+        batch_imgs.append(rgb)
         if len(batch_lines) >= effective_batch:
             _flush(batch_lines, batch_imgs)
             batch_lines, batch_imgs = [], []
@@ -196,6 +238,8 @@ def run_local_trocr_for_job(
     summary = import_kaggle_ocr_results(db, job_id=job.id, raw_json_bytes=raw_bytes)
 
     # Auto-map questions for any affected sheet whose exam has a confirmed paper
+    from app.services.scan_events import publish_sheet_event
+
     sheet_ids = {p.sheet_id for p in pages.values() if p.sheet_id}
     for sid in sheet_ids:
         sheet = db.get(AnswerSheet, sid)
@@ -218,6 +262,7 @@ def run_local_trocr_for_job(
                 confirmed_questions=list(db.query(Question).filter(Question.paper_id == paper.id).all()),
                 page_number_by_id=p_num_map,
             )
+        publish_sheet_event(sid, "ocr_batch_imported", {"job_id": job.id, **summary})
 
     summary["device"] = device
     summary["gpu_name"] = torch.cuda.get_device_name(0) if device == "cuda" else None
