@@ -37,11 +37,17 @@ def create_app() -> FastAPI:
 
     @app.get("/health", tags=["system"])
     def health_check() -> dict[str, str | bool]:
+        mode = (
+            "local_trocr"
+            if settings.local_trocr_enabled
+            else ("kaggle_auto_trigger" if settings.kaggle_auto_trigger else "manual_kaggle_batch")
+        )
+        groq_key = (settings.groq_api_key or "").strip()
         return {
             "status": "ok",
-            "groq_configured": bool(settings.groq_api_key),
+            "groq_configured": bool(groq_key and groq_key != "replace_with_secret"),
             "groq_model": settings.groq_model,
-            "ocr_execution_mode": "manual_kaggle_batch",
+            "ocr_execution_mode": mode,
         }
 
     return app
